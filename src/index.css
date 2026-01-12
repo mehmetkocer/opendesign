@@ -1,0 +1,231 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Theme: Classical (default - dark blue) */
+:root,
+[data-theme="classical"] {
+  --color-canvas-bg: #1a1a2e;
+  --color-canvas-grid: #252542;
+  --color-surface: #16213e;
+  --color-surface-hover: #1f3460;
+  --color-surface-active: #0f3460;
+  --color-accent: #e94560;
+  --color-accent-hover: #ff6b6b;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #9ca3af;
+  --color-text-muted: #6b7280;
+  --color-border: #374151;
+  --color-scrollbar-track: rgba(255, 255, 255, 0.05);
+  --color-scrollbar-thumb: rgba(255, 255, 255, 0.2);
+  --color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+  --color-grid-dot: rgba(255, 255, 255, 0.1);
+  /* Brainstorm accent color */
+  --color-brainstorm: #8B5CF6;
+  --color-brainstorm-hover: #7C3AED;
+}
+
+/* Theme: Light */
+[data-theme="light"] {
+  --color-canvas-bg: #f5f5f5;
+  --color-canvas-grid: #e0e0e0;
+  --color-surface: #ffffff;
+  --color-surface-hover: #f0f0f0;
+  --color-surface-active: #e8e8e8;
+  --color-accent: #d63850;
+  --color-accent-hover: #c42d45;
+  --color-text-primary: #111111;
+  --color-text-secondary: #374151;
+  --color-text-muted: #6b7280;
+  --color-border: #d1d5db;
+  --color-scrollbar-track: rgba(0, 0, 0, 0.05);
+  --color-scrollbar-thumb: rgba(0, 0, 0, 0.2);
+  --color-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
+  --color-grid-dot: rgba(0, 0, 0, 0.1);
+  --color-brainstorm: #7C3AED;
+  --color-brainstorm-hover: #6D28D9;
+}
+
+/* Theme: Dark */
+[data-theme="dark"] {
+  --color-canvas-bg: #212121;
+  --color-canvas-grid: #2d2d2d;
+  --color-surface: #1a1a1a;
+  --color-surface-hover: #2a2a2a;
+  --color-surface-active: #333333;
+  --color-accent: #e94560;
+  --color-accent-hover: #ff6b6b;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #a1a1a1;
+  --color-text-muted: #6b6b6b;
+  --color-border: #3d3d3d;
+  --color-scrollbar-track: rgba(255, 255, 255, 0.05);
+  --color-scrollbar-thumb: rgba(255, 255, 255, 0.2);
+  --color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+  --color-grid-dot: rgba(255, 255, 255, 0.1);
+  --color-brainstorm: #8B5CF6;
+  --color-brainstorm-hover: #7C3AED;
+}
+
+/* Theme: Darker */
+[data-theme="darker"] {
+  --color-canvas-bg: #0a0a0a;
+  --color-canvas-grid: #151515;
+  --color-surface: #0f0f0f;
+  --color-surface-hover: #1a1a1a;
+  --color-surface-active: #222222;
+  --color-accent: #e94560;
+  --color-accent-hover: #ff6b6b;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #888888;
+  --color-text-muted: #555555;
+  --color-border: #2a2a2a;
+  --color-scrollbar-track: rgba(255, 255, 255, 0.03);
+  --color-scrollbar-thumb: rgba(255, 255, 255, 0.15);
+  --color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.25);
+  --color-grid-dot: rgba(255, 255, 255, 0.08);
+  --color-brainstorm: #8B5CF6;
+  --color-brainstorm-hover: #7C3AED;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-scrollbar-thumb);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-scrollbar-thumb-hover);
+}
+
+/* Canvas grid pattern */
+.canvas-grid {
+  background-image: radial-gradient(
+    circle,
+    var(--color-grid-dot) 1px,
+    transparent 1px
+  );
+  background-size: 20px 20px;
+}
+
+/* Frame resize handle */
+.resize-handle {
+  position: absolute;
+  background: transparent;
+  z-index: 10;
+}
+
+.resize-handle:hover {
+  background: rgba(59, 130, 246, 0.3);
+}
+
+.resize-handle-e {
+  right: -4px;
+  top: 0;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.resize-handle-s {
+  bottom: -4px;
+  left: 0;
+  width: 100%;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.resize-handle-se {
+  right: -4px;
+  bottom: -4px;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+/* Frame generating animation - pulsing purple glow like a heartbeat */
+@keyframes pulse-glow {
+  0%, 100% {
+    box-shadow:
+      0 0 5px rgba(139, 92, 246, 0.4),
+      0 0 10px rgba(139, 92, 246, 0.3),
+      0 0 20px rgba(139, 92, 246, 0.2),
+      inset 0 0 10px rgba(139, 92, 246, 0.05);
+    border-color: rgba(139, 92, 246, 0.6);
+  }
+  50% {
+    box-shadow:
+      0 0 10px rgba(139, 92, 246, 0.8),
+      0 0 25px rgba(139, 92, 246, 0.6),
+      0 0 50px rgba(139, 92, 246, 0.4),
+      inset 0 0 20px rgba(139, 92, 246, 0.1);
+    border-color: rgba(139, 92, 246, 1);
+  }
+}
+
+.frame-generating {
+  animation: pulse-glow 1.5s ease-in-out infinite;
+  border: 2px solid rgba(139, 92, 246, 0.6);
+  border-radius: 4px;
+}
+
+/* Notification toast animations */
+@keyframes slide-in-right {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slide-out-right {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.notification-enter {
+  animation: slide-in-right 0.3s ease-out forwards;
+}
+
+.notification-exit {
+  animation: slide-out-right 0.3s ease-in forwards;
+}

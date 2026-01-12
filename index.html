@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/opendesign.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenDesign</title>
+    <script>
+      // Apply theme immediately to prevent flash
+      (function() {
+        var theme = localStorage.getItem('opendesign-theme') || 'classical';
+        document.documentElement.setAttribute('data-theme', theme);
+      })();
+    </script>
+    <style>
+      /* Prevent white flash - apply theme colors before CSS loads */
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        min-height: 100vh;
+        background-color: #1a1a2e !important;
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body,
+      html[data-theme="light"] #root {
+        background-color: #f5f5f5 !important;
+      }
+      html[data-theme="dark"],
+      html[data-theme="dark"] body,
+      html[data-theme="dark"] #root {
+        background-color: #212121 !important;
+      }
+      html[data-theme="darker"],
+      html[data-theme="darker"] body,
+      html[data-theme="darker"] #root {
+        background-color: #0a0a0a !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
