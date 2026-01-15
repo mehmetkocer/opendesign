@@ -13,6 +13,8 @@ export interface DesignPreferences {
   includeGeneralPrompt: boolean;
   includeDesignPrompt: boolean;
   includeGlobalCss: boolean;
+  // When true, hide brainstorm design language context (still allows page prompts)
+  useOnlyProjectPrompt: boolean;
 }
 
 export interface Project {
@@ -87,10 +89,70 @@ export interface PromptHistoryEntry {
   savedCss?: string;
 }
 
+// ==========================================
+// Model Provider Types
+// ==========================================
+
+export type ModelProviderType = 'claude-cli' | 'gemini-cli' | 'openrouter' | 'lmstudio';
+
+export interface CliProviderConfig {
+  enabled: boolean;
+  executablePath: string;
+}
+
+export interface OpenRouterConfig {
+  enabled: boolean;
+  apiKey: string;
+  model: string;
+  customModel?: string;
+}
+
+export interface LMStudioConfig {
+  enabled: boolean;
+  endpoint: string;
+  model?: string;
+}
+
+export interface ProviderSettings {
+  claudeCli: CliProviderConfig;
+  geminiCli: CliProviderConfig;
+  openrouter: OpenRouterConfig;
+  lmstudio: LMStudioConfig;
+}
+
+export interface OpenRouterModel {
+  value: string;
+  label: string;
+  isFree: boolean;
+}
+
+export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
+  claudeCli: {
+    enabled: true,
+    executablePath: 'claude',
+  },
+  geminiCli: {
+    enabled: false,
+    executablePath: 'gemini',
+  },
+  openrouter: {
+    enabled: false,
+    apiKey: '',
+    model: 'anthropic/claude-sonnet-4.5',
+  },
+  lmstudio: {
+    enabled: false,
+    endpoint: 'http://localhost:1234/v1',
+  },
+};
+
 export interface AppSettings {
   defaultZoom: number;
-  claudeCliPath: string;
   theme: Theme;
+  defaultProvider: ModelProviderType;
+  providers: ProviderSettings;
+  // Legacy field for backward compatibility
+  claudeCliPath?: string;
 }
 
 export interface ComponentPreview {
@@ -232,4 +294,113 @@ export interface BrainstormData {
   pagePrompts: PagePrompt[];
   suggestedPages: string[];
   lastGeneratedAt: string | null;
+}
+
+// ==========================================
+// Generation Task Types
+// ==========================================
+
+export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface GenerationTask {
+  id: string;
+  projectSlug: string;
+  frameId: string;
+  prompt: string;
+  status: TaskStatus;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+  error?: string;
+  output?: string;
+}
+
+export interface GenerationQueuedEvent {
+  taskId: string;
+  projectSlug: string;
+  frameId: string;
+  prompt: string;
+}
+
+export interface GenerationStartedEvent {
+  taskId: string;
+  projectSlug: string;
+  frameId: string;
+}
+
+export interface GenerationProgressEvent {
+  taskId: string;
+  projectSlug: string;
+  frameId: string;
+  output: string;
+}
+
+export interface GenerationCompleteEvent {
+  taskId: string;
+  projectSlug: string;
+  frameId: string;
+  success: boolean;
+  error?: string;
+  output?: string;
+}
+
+// ==========================================
+// Style Control Types
+// ==========================================
+
+export interface ExtractedColorUsage {
+  primary: string[];
+  secondary: string[];
+  background: string[];
+  text: string[];
+}
+
+export interface ExtractedTypography {
+  fontFamilies: string[];
+  fontSizes: { value: string; usage: string }[];
+  fontWeights: string[];
+  lineHeights: string[];
+}
+
+export interface ExtractedSpacing {
+  padding: string[];
+  margin: string[];
+  gaps: string[];
+}
+
+export interface ExtractedCorners {
+  borderRadius: string[];
+  defaultRadius: string;
+}
+
+export type PersistentElementType = 'header' | 'footer' | 'nav' | 'sidebar';
+
+export interface PersistentElement {
+  type: PersistentElementType;
+  html: string;
+  css: string;
+  sourceFrameId: string;
+}
+
+export interface StyleControl {
+  id: string;
+  name: string;
+  description: string;
+  colors: ExtractedColorUsage;
+  typography: ExtractedTypography;
+  spacing: ExtractedSpacing;
+  corners: ExtractedCorners;
+  alignment: string[];
+  shadows: string[];
+  persistentElements: PersistentElement[];
+  promptInstructions: string;
+  cssVariables: string;
+  sourceFrameIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StyleControlData {
+  styles: StyleControl[];
+  selectedStyleId: string | null;
 }

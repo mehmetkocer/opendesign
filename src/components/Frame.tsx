@@ -9,12 +9,16 @@ import {
   Square,
   Sparkles,
   Crosshair,
+  Clock,
+  XCircle,
+  Check,
 } from "lucide-react";
 import type { Frame as FrameType, PromptHistoryEntry, PickedElement } from "../types";
 import { VIEW_MODE_DIMENSIONS } from "../types";
 import * as api from "../lib/tauri";
 import { useCanvasStore } from "../stores/canvasStore";
 import { useProjectStore } from "../stores/projectStore";
+import { useGenerationStore } from "../stores/generationStore";
 import { injectPicker, deactivatePicker } from "../lib/pickerScript";
 
 const deviceIcons = {
@@ -30,6 +34,8 @@ interface FrameProps {
   projectSlug: string;
   isSelected: boolean;
   isPickerActive: boolean;
+  isStyleSelectionMode?: boolean;
+  isSelectedForStyle?: boolean;
   onSelect: () => void;
   onMove: (x: number, y: number) => void;
   onDelete: () => void;
@@ -37,6 +43,7 @@ interface FrameProps {
   onHistoryClick: (entry: PromptHistoryEntry) => void;
   onPickerToggle: () => void;
   onElementPicked: (element: PickedElement) => void;
+  onStyleSelect?: () => void;
 }
 
 export default function Frame({
@@ -44,6 +51,8 @@ export default function Frame({
   projectSlug,
   isSelected,
   isPickerActive,
+  isStyleSelectionMode = false,
+  isSelectedForStyle = false,
   onSelect,
   onMove,
   onDelete,
@@ -51,8 +60,11 @@ export default function Frame({
   onHistoryClick,
   onPickerToggle,
   onElementPicked,
+  onStyleSelect,
 }: FrameProps) {
-  const [isDragging, setIsDragging] = useState(false);
+  const [isLocalDragging, setIsLocalDragging] = useState(false);
+  const globalIsDragging = useCanvasStore((state) => state.isDragging);
+  const setGlobalIsDragging = useCanvasStore((state) => state.setIsDragging);
   const [dragPosition, setDragPosition] = useState<{ x: number; y: number } | null>(null);
   const [htmlContent, setHtmlContent] = useState("");
   const [isEditingName, setIsEditingName] = useState(false);
@@ -69,6 +81,12 @@ export default function Frame({
   const frameHistory = frameHistoryMap.get(frame.id) || [];
   const isGenerating = generatingFrameIds.has(frame.id);
   const updateFrame = useProjectStore((state) => state.updateFrame);
+
+  // Get active generation task for this frame for more detailed status
+  const { getActiveFrameTasks, cancelGeneration } = useGenerationStore();
+  const activeTasks = getActiveFrameTasks(frame.id);
+  const activeTask = activeTasks[0];
+  const taskStatus = activeTask?.status;
 
   const DeviceIcon = deviceIcons[frame.deviceType];
 
@@ -190,7 +208,8 @@ export default function Frame({
     (e: React.MouseEvent) => {
       if (e.button !== 0) return;
       e.stopPropagation();
-      setIsDragging(true);
+      setIsLocalDragging(true);
+      setGlobalIsDragging(true);
       dragStart.current = {
         x: e.clientX,
         y: e.clientY,
@@ -199,14 +218,17 @@ export default function Frame({
       };
       onSelect();
     },
-    [frame.position.x, frame.position.y, onSelect]
+    [frame.position.x, frame.position.y, onSelect, setGlobalIsDragging]
   );
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
-      if (isDragging) {
-        const deltaX = e.clientX - dragStart.current.x;
-        const deltaY = e.clientY - dragStart.current.y;
+      if (isLocalDragging) {
+        // Get current scale from store to handle zoom correctly
+        const currentScale = useCanvasStore.getState().scale;
+        // Divide by scale so frame follows pointer 1:1 regardless of zoom level
+        const deltaX = (e.clientX - dragStart.current.x) / currentScale;
+        const deltaY = (e.clientY - dragStart.current.y) / currentScale;
         const newPosition = {
           x: dragStart.current.frameX + deltaX,
           y: dragStart.current.frameY + deltaY,
@@ -224,11 +246,12 @@ export default function Frame({
         onMove(dragPositionRef.current.x, dragPositionRef.current.y);
       }
       dragPositionRef.current = null;
-      setIsDragging(false);
+      setIsLocalDragging(false);
+      setGlobalIsDragging(false);
       setDragPosition(null);
     };
 
-    if (isDragging) {
+    if (isLocalDragging) {
       document.addEventListener("mousemove", handleMouseMove);
       document.addEventListener("mouseup", handleMouseUp);
     }
@@ -237,7 +260,7 @@ export default function Frame({
       document.removeEventListener("mousemove", handleMouseMove);
       document.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [isDragging, onMove]);
+  }, [isLocalDragging, onMove, setGlobalIsDragging]);
 
   const handleContextMenuClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -249,24 +272,41 @@ export default function Frame({
   const displayX = dragPosition?.x ?? frame.position.x;
   const displayY = dragPosition?.y ?? frame.position.y;
 
+  const handleFrameClick = (e: React.MouseEvent) => {
+    if (isStyleSelectionMode && onStyleSelect) {
+      e.stopPropagation();
+      onStyleSelect();
+    } else {
+      onSelect();
+    }
+  };
+
   return (
     <div
       ref={frameRef}
-      className={`absolute ${isSelected ? "ring-2 ring-accent" : ""} ${isGenerating ? "frame-generating" : ""}`}
+      className={`absolute ${isSelected && !isStyleSelectionMode ? "ring-2 ring-accent" : ""} ${isGenerating ? "frame-generating" : ""} ${
+        isStyleSelectionMode ? "cursor-pointer" : ""
+      } ${isSelectedForStyle ? "ring-2 ring-emerald-500" : ""}`}
       style={{
         left: displayX,
         top: displayY,
         width: displayWidth,
       }}
-      onClick={onSelect}
+      onClick={handleFrameClick}
     >
       {/* Frame header */}
       <div
-        className="flex items-center justify-between px-2 py-1 bg-surface rounded-t-lg cursor-move select-none"
-        onMouseDown={handleDragStart}
+        className={`flex items-center justify-between px-2 py-1 rounded-t-lg select-none ${
+          isStyleSelectionMode ? "cursor-pointer" : "cursor-move"
+        } ${isSelectedForStyle ? "bg-emerald-600/20" : "bg-surface"}`}
+        onMouseDown={isStyleSelectionMode ? undefined : handleDragStart}
       >
         <div className="flex items-center gap-2 text-text-secondary">
-          <GripHorizontal className="w-4 h-4 text-text-muted" />
+          {isSelectedForStyle ? (
+            <Check className="w-4 h-4 text-emerald-400" />
+          ) : (
+            <GripHorizontal className="w-4 h-4 text-text-muted" />
+          )}
           <DeviceIcon className="w-4 h-4" />
           {isEditingName ? (
             <input
@@ -292,7 +332,14 @@ export default function Frame({
           <span className="text-xs text-text-muted">
             {displayWidth} x {displayHeight}
           </span>
-          {isGenerating && (
+          {/* Task-aware generation status */}
+          {taskStatus === "pending" && (
+            <span className="flex items-center gap-1 text-xs text-yellow-400">
+              <Clock className="w-3 h-3" />
+              Queued
+            </span>
+          )}
+          {(taskStatus === "running" || (isGenerating && !taskStatus)) && (
             <span className="flex items-center gap-1 text-xs text-purple-400 animate-pulse">
               <Sparkles className="w-3 h-3" />
               Generating...
@@ -301,6 +348,19 @@ export default function Frame({
         </div>
 
         <div className="flex items-center gap-1">
+          {/* Cancel generation button */}
+          {activeTask && (taskStatus === "pending" || taskStatus === "running") && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                cancelGeneration(activeTask.id);
+              }}
+              className="p-1 text-yellow-400 hover:text-red-400 transition-colors"
+              title="Cancel generation"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -361,6 +421,7 @@ export default function Frame({
           <iframe
             ref={iframeRef}
             className="w-full h-full border-0"
+            style={{ pointerEvents: globalIsDragging ? "none" : "auto" }}
             title={frame.name}
             sandbox="allow-scripts allow-same-origin"
           />

@@ -15,6 +15,7 @@ interface AddFrameModalProps {
   onClose: () => void;
   onCreate: (name: string, deviceType: DeviceType, x: number, y: number) => void;
   existingFrames: Frame[];
+  initialPosition?: { x: number; y: number };
 }
 
 export default function AddFrameModal({
@@ -22,6 +23,7 @@ export default function AddFrameModal({
   onClose,
   onCreate,
   existingFrames,
+  initialPosition,
 }: AddFrameModalProps) {
   const [name, setName] = useState("");
   const [selectedDevice, setSelectedDevice] = useState<DeviceType>("mobile");
@@ -32,18 +34,27 @@ export default function AddFrameModal({
     e.preventDefault();
     const frameName = name.trim() || `Frame ${existingFrames.length + 1}`;
 
-    // Calculate position - place new frames to the right of existing ones
-    let x = 100;
-    let y = 100;
+    let x: number;
+    let y: number;
 
-    if (existingFrames.length > 0) {
-      const rightmostFrame = existingFrames.reduce((max, frame) => {
-        const frameRight = frame.position.x + frame.width;
-        return frameRight > max.right ? { right: frameRight, y: frame.position.y } : max;
-      }, { right: 0, y: 100 });
+    if (initialPosition) {
+      // Use position from context menu click
+      x = initialPosition.x;
+      y = initialPosition.y;
+    } else {
+      // Calculate position - place new frames to the right of existing ones
+      x = 100;
+      y = 100;
 
-      x = rightmostFrame.right + 60;
-      y = rightmostFrame.y;
+      if (existingFrames.length > 0) {
+        const rightmostFrame = existingFrames.reduce((max, frame) => {
+          const frameRight = frame.position.x + frame.width;
+          return frameRight > max.right ? { right: frameRight, y: frame.position.y } : max;
+        }, { right: 0, y: 100 });
+
+        x = rightmostFrame.right + 60;
+        y = rightmostFrame.y;
+      }
     }
 
     onCreate(frameName, selectedDevice, x, y);

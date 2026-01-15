@@ -11,6 +11,10 @@ import type {
   BrainstormData,
   BrainstormConfig,
   DesignLanguage,
+  ModelProviderType,
+  GenerationTask,
+  StyleControl,
+  StyleControlData,
 } from "../types";
 
 // Project commands
@@ -258,6 +262,10 @@ export async function testClaudeConnection(claudePath: string): Promise<string> 
   return invoke("test_claude_connection", { claudePath });
 }
 
+export async function testProviderConnection(providerType: ModelProviderType): Promise<string> {
+  return invoke("test_provider_connection", { providerType });
+}
+
 // Component commands
 export async function listComponents(projectSlug: string): Promise<Component[]> {
   return invoke("list_components", { projectSlug });
@@ -356,4 +364,68 @@ export async function invokeClaudeBrainstorm(
   context: BrainstormContext
 ): Promise<ClaudeResponse> {
   return invoke("invoke_claude_brainstorm", { projectSlug, brainstormType, context });
+}
+
+// Generation commands (background task management)
+export async function queueFrameGeneration(
+  projectSlug: string,
+  frameId: string,
+  prompt: string
+): Promise<string> {
+  return invoke("queue_frame_generation", { projectSlug, frameId, prompt });
+}
+
+export async function cancelGeneration(taskId: string): Promise<void> {
+  return invoke("cancel_generation", { taskId });
+}
+
+export async function getGenerationStatus(
+  taskId: string
+): Promise<GenerationTask | null> {
+  return invoke("get_generation_status", { taskId });
+}
+
+export async function getFrameGenerations(
+  projectSlug: string,
+  frameId?: string
+): Promise<GenerationTask[]> {
+  return invoke("get_frame_generations", { projectSlug, frameId });
+}
+
+export async function getActiveFrameTasks(
+  projectSlug: string,
+  frameId: string
+): Promise<GenerationTask[]> {
+  return invoke("get_active_frame_tasks", { projectSlug, frameId });
+}
+
+export async function canStartGeneration(projectSlug: string): Promise<boolean> {
+  return invoke("can_start_generation", { projectSlug });
+}
+
+export async function getRunningGenerationCount(
+  projectSlug: string
+): Promise<number> {
+  return invoke("get_running_generation_count", { projectSlug });
+}
+
+// Style Control commands
+export async function getStyleControls(
+  projectSlug: string
+): Promise<StyleControlData | null> {
+  return invoke("get_style_controls", { projectSlug });
+}
+
+export async function saveStyleControls(
+  projectSlug: string,
+  data: StyleControlData
+): Promise<void> {
+  return invoke("save_style_controls", { projectSlug, data });
+}
+
+export async function extractStyleFromFrames(
+  projectSlug: string,
+  frameIds: string[]
+): Promise<StyleControl> {
+  return invoke("extract_style_from_frames", { projectSlug, frameIds });
 }

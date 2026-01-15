@@ -3,9 +3,10 @@ import { useCanvasStore } from "../stores/canvasStore";
 
 interface CanvasProps {
   children: ReactNode;
+  onContextMenu?: (x: number, y: number, e: React.MouseEvent) => void;
 }
 
-export default function Canvas({ children }: CanvasProps) {
+export default function Canvas({ children, onContextMenu }: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const {
     scale,
@@ -24,10 +25,28 @@ export default function Canvas({ children }: CanvasProps) {
       e.preventDefault();
 
       if (e.ctrlKey || e.metaKey) {
-        // Zoom
+        // Zoom centered on mouse position
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+
+        // Mouse position relative to container
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
+
+        // Calculate the point under mouse in canvas coordinates (before zoom)
+        const canvasX = (mouseX - positionX) / scale;
+        const canvasY = (mouseY - positionY) / scale;
+
+        // Calculate new scale
         const delta = e.deltaY > 0 ? -0.1 : 0.1;
         const newScale = Math.min(3, Math.max(0.1, scale + delta));
+
+        // Calculate new position so the point under mouse stays in place
+        const newPositionX = mouseX - canvasX * newScale;
+        const newPositionY = mouseY - canvasY * newScale;
+
         setScale(newScale);
+        setPosition(newPositionX, newPositionY);
       } else {
         // Pan
         setPosition(positionX - e.deltaX, positionY - e.deltaY);
@@ -66,6 +85,26 @@ export default function Canvas({ children }: CanvasProps) {
     setIsPanning(false);
   }, [setIsPanning]);
 
+  const handleCanvasContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      // Only handle right-click on canvas background (not on frames)
+      if (e.target !== e.currentTarget && !(e.target as HTMLElement).classList.contains("canvas-grid")) {
+        return;
+      }
+      e.preventDefault();
+
+      if (!onContextMenu || !containerRef.current) return;
+
+      const rect = containerRef.current.getBoundingClientRect();
+      // Convert screen position to canvas coordinates
+      const canvasX = (e.clientX - rect.left - positionX) / scale;
+      const canvasY = (e.clientY - rect.top - positionY) / scale;
+
+      onContextMenu(canvasX, canvasY, e);
+    },
+    [onContextMenu, positionX, positionY, scale]
+  );
+
   return (
     <div
       ref={containerRef}
@@ -75,6 +114,7 @@ export default function Canvas({ children }: CanvasProps) {
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
+      onContextMenu={handleCanvasContextMenu}
       style={{ cursor: isPanning ? "grabbing" : "default" }}
     >
       <div

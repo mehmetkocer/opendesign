@@ -1,13 +1,29 @@
 mod commands;
+mod generation_manager;
+pub mod providers;
 
-use commands::{brainstorm, claude, component, frame, project, settings};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+use commands::{brainstorm, claude, component, frame, generation, project, settings, style_control};
+use generation_manager::GenerationManager;
+use providers::SessionContext;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Create shared sessions storage for the generation manager
+    let sessions: Arc<Mutex<HashMap<String, SessionContext>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    // Create the generation manager
+    let generation_manager = Arc::new(GenerationManager::new(sessions));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
+        .manage(generation_manager)
         .invoke_handler(tauri::generate_handler![
             // Project commands
             project::get_projects_dir,
@@ -45,6 +61,7 @@ pub fn run() {
             settings::get_settings,
             settings::save_settings,
             settings::test_claude_connection,
+            settings::test_provider_connection,
             // Component commands
             component::list_components,
             component::get_component,
@@ -56,6 +73,18 @@ pub fn run() {
             brainstorm::get_brainstorm_data,
             brainstorm::save_brainstorm_data,
             brainstorm::invoke_claude_brainstorm,
+            // Generation commands (background task management)
+            generation::queue_frame_generation,
+            generation::cancel_generation,
+            generation::get_generation_status,
+            generation::get_frame_generations,
+            generation::get_active_frame_tasks,
+            generation::can_start_generation,
+            generation::get_running_generation_count,
+            // Style Control commands
+            style_control::get_style_controls,
+            style_control::save_style_controls,
+            style_control::extract_style_from_frames,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

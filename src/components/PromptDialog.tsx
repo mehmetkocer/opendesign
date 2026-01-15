@@ -1,12 +1,16 @@
 import { useState, useRef, useEffect } from "react";
-import { Send, X, Loader2, Sparkles, Package, History, ChevronDown, ChevronUp, Lightbulb } from "lucide-react";
+import { Send, X, Loader2, Sparkles, Package, History, ChevronDown, ChevronUp, Lightbulb, ToggleLeft, ToggleRight, AlertCircle } from "lucide-react";
 import type { Frame } from "../types";
 import MentionAutocomplete, {
   useMentionAutocomplete,
   expandMentions,
 } from "./MentionAutocomplete";
+import StyleSelector from "./StyleSelector";
 import { useComponentsStore } from "../stores/componentsStore";
 import { useBrainstormStore } from "../stores/brainstormStore";
+import { useProjectStore } from "../stores/projectStore";
+import { useGenerationStore } from "../stores/generationStore";
+import { useStyleControlStore } from "../stores/styleControlStore";
 import * as api from "../lib/tauri";
 import type { PromptHistoryEntry } from "../lib/tauri";
 
@@ -31,8 +35,17 @@ export default function PromptDialog({
   const [promptHistory, setPromptHistory] = useState<PromptHistoryEntry[]>([]);
   const [showHistory, setShowHistory] = useState(true);
   const [showPagePrompts, setShowPagePrompts] = useState(true);
+  const [useOnlyProjectPrompt, setUseOnlyProjectPrompt] = useState(false);
+  const [showConflictDialog, setShowConflictDialog] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
+
+  // Generation store for conflict checking
+  const { getActiveFrameTasks, cancelGeneration } = useGenerationStore();
+
+  // Project store for preferences
+  const { currentProject } = useProjectStore();
 
   // Brainstorm store for page prompts
   const {
@@ -40,6 +53,13 @@ export default function PromptDialog({
     loadBrainstormData,
     isGeneratingPagePrompts,
   } = useBrainstormStore();
+
+  // Initialize toggle from project preferences
+  useEffect(() => {
+    if (currentProject?.designPreferences?.useOnlyProjectPrompt !== undefined) {
+      setUseOnlyProjectPrompt(currentProject.designPreferences.useOnlyProjectPrompt);
+    }
+  }, [currentProject?.designPreferences?.useOnlyProjectPrompt]);
 
   // Auto-resize textarea
   const adjustTextareaHeight = () => {
@@ -101,16 +121,79 @@ export default function PromptDialog({
     }
   }, [output]);
 
+  // Style control store for style-enhanced prompts
+  const { getSelectedStyle } = useStyleControlStore();
+
   if (!frame) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (prompt.trim() && !isLoading) {
+    if (prompt.trim() && !isLoading && frame) {
       // Expand @mentions to full component details
-      const expandedPrompt = expandMentions(prompt.trim(), components);
-      onSubmit(expandedPrompt);
-      setPrompt("");
+      let expandedPrompt = expandMentions(prompt.trim(), components);
+
+      // Add style instructions if a style is selected
+      const selectedStyle = getSelectedStyle();
+      if (selectedStyle) {
+        expandedPrompt += `\n\n## Style Guidelines (from "${selectedStyle.name}"):\n${selectedStyle.promptInstructions}`;
+        if (selectedStyle.cssVariables) {
+          expandedPrompt += `\n\n## CSS Variables:\n\`\`\`css\n${selectedStyle.cssVariables}\n\`\`\``;
+        }
+        if (selectedStyle.persistentElements && selectedStyle.persistentElements.length > 0) {
+          expandedPrompt += `\n\n## Reusable Persistent Elements:\n`;
+          for (const el of selectedStyle.persistentElements) {
+            expandedPrompt += `- ${el.type}: Available for consistent reuse across pages\n`;
+          }
+        }
+      }
+
+      // Check if there's an existing generation for this frame
+      const activeTasks = getActiveFrameTasks(frame.id);
+      if (activeTasks.length > 0) {
+        // Show conflict dialog
+        setPendingPrompt(expandedPrompt);
+        setShowConflictDialog(true);
+      } else {
+        // No conflict, submit directly
+        onSubmit(expandedPrompt);
+        setPrompt("");
+      }
     }
+  };
+
+  const handleConflictCancelAndReplace = async () => {
+    if (!frame || !pendingPrompt) return;
+
+    // Cancel the existing generation(s)
+    const activeTasks = getActiveFrameTasks(frame.id);
+    for (const task of activeTasks) {
+      try {
+        await cancelGeneration(task.id);
+      } catch (error) {
+        console.error("Failed to cancel task:", error);
+      }
+    }
+
+    // Submit the new prompt
+    onSubmit(pendingPrompt);
+    setPrompt("");
+    setPendingPrompt(null);
+    setShowConflictDialog(false);
+  };
+
+  const handleConflictQueue = () => {
+    if (!pendingPrompt) return;
+
+    // Just submit - the backend will queue it
+    onSubmit(pendingPrompt);
+    setPrompt("");
+    setPendingPrompt(null);
+    setShowConflictDialog(false);
+  };
+
+  const handleConflictCancel = () => {
+    setPendingPrompt(null);
+    setShowConflictDialog(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -144,6 +227,29 @@ export default function PromptDialog({
           className="p-1 text-text-muted hover:text-text-primary transition-colors flex-shrink-0"
         >
           <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Style selector - minimalist */}
+      <div className="px-3 py-1.5 border-b border-theme-border bg-canvas-bg/50">
+        <StyleSelector projectSlug={projectSlug} />
+      </div>
+
+      {/* Minimalist toggle for project prompt only mode */}
+      <div className="px-3 py-1.5 border-b border-theme-border bg-canvas-bg/50">
+        <button
+          onClick={() => setUseOnlyProjectPrompt(!useOnlyProjectPrompt)}
+          className="flex items-center gap-1.5 text-xs text-text-muted hover:text-text-primary transition-colors"
+          title="When enabled, hides brainstorm design language context"
+        >
+          {useOnlyProjectPrompt ? (
+            <ToggleRight className="w-4 h-4 text-accent" />
+          ) : (
+            <ToggleLeft className="w-4 h-4" />
+          )}
+          <span className={useOnlyProjectPrompt ? "text-text-secondary" : ""}>
+            Only project prompt
+          </span>
         </button>
       </div>
 
@@ -203,8 +309,8 @@ export default function PromptDialog({
 
             return (
               <div className="border-b border-theme-border">
-                {/* Design Language Header */}
-                {selectedDesignLanguage && (
+                {/* Design Language Header - hidden when useOnlyProjectPrompt is enabled */}
+                {selectedDesignLanguage && !useOnlyProjectPrompt && (
                   <div className="px-3 py-2 bg-brainstorm/5 border-b border-brainstorm/20">
                     <div className="flex items-center gap-2">
                       <div
@@ -348,6 +454,53 @@ export default function PromptDialog({
           )}
         </div>
       </form>
+
+      {/* Conflict Dialog */}
+      {showConflictDialog && (
+        <div className="absolute inset-0 bg-black/50 flex items-center justify-center z-10">
+          <div className="bg-surface rounded-lg p-4 mx-4 shadow-xl border border-theme-border max-w-sm">
+            <div className="flex items-start gap-3 mb-3">
+              <div className="p-2 bg-yellow-500/10 rounded-lg flex-shrink-0">
+                <AlertCircle className="w-5 h-5 text-yellow-500" />
+              </div>
+              <div>
+                <h3 className="text-sm font-medium text-text-primary">
+                  Generation in Progress
+                </h3>
+                <p className="text-xs text-text-muted mt-1">
+                  This frame already has an active generation. What would you like to do?
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <button
+                onClick={handleConflictCancelAndReplace}
+                className="w-full px-3 py-2 bg-accent hover:bg-accent-hover text-text-primary text-xs rounded transition-colors text-left"
+              >
+                Cancel current & start new
+                <span className="block text-text-muted mt-0.5">
+                  Stop the running generation and start yours
+                </span>
+              </button>
+              <button
+                onClick={handleConflictQueue}
+                className="w-full px-3 py-2 bg-canvas-bg hover:bg-surface-hover text-text-primary text-xs rounded border border-theme-border transition-colors text-left"
+              >
+                Queue after current
+                <span className="block text-text-muted mt-0.5">
+                  Wait for the current generation to finish
+                </span>
+              </button>
+              <button
+                onClick={handleConflictCancel}
+                className="w-full px-3 py-2 text-text-muted hover:text-text-primary text-xs transition-colors text-center"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

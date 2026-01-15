@@ -51,6 +51,7 @@ export default function ProjectSettingsModal({
     includeGeneralPrompt: project.designPreferences.includeGeneralPrompt ?? true,
     includeDesignPrompt: project.designPreferences.includeDesignPrompt ?? true,
     includeGlobalCss: project.designPreferences.includeGlobalCss ?? true,
+    useOnlyProjectPrompt: project.designPreferences.useOnlyProjectPrompt ?? false,
   });
   const [globalCss, setGlobalCss] = useState("");
   const [structuredPrompt, setStructuredPrompt] = useState<StructuredPrompt | null>(null);
@@ -67,6 +68,7 @@ export default function ProjectSettingsModal({
         includeGeneralPrompt: project.designPreferences.includeGeneralPrompt ?? true,
         includeDesignPrompt: project.designPreferences.includeDesignPrompt ?? true,
         includeGlobalCss: project.designPreferences.includeGlobalCss ?? true,
+        useOnlyProjectPrompt: project.designPreferences.useOnlyProjectPrompt ?? false,
       });
       loadGlobalCss();
       loadClaudeInfo();

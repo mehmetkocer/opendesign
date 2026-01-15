@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AppSettings, Theme } from "../types";
+import type { AppSettings, Theme, ModelProviderType } from "../types";
 import * as api from "../lib/tauri";
 
 interface SettingsStore {
@@ -11,13 +11,62 @@ interface SettingsStore {
   loadSettings: () => Promise<void>;
   updateSettings: (settings: Partial<AppSettings>) => Promise<void>;
   testClaudePath: (path: string) => Promise<string>;
+  testProvider: (providerType: ModelProviderType) => Promise<string>;
   applyTheme: (theme: Theme) => void;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
   defaultZoom: 0.7,
-  claudeCliPath: "claude",
   theme: "classical",
+  defaultProvider: "claude-cli",
+  providers: {
+    claudeCli: {
+      enabled: true,
+      executablePath: "claude",
+    },
+    geminiCli: {
+      enabled: false,
+      executablePath: "gemini",
+    },
+    openrouter: {
+      enabled: false,
+      apiKey: "",
+      model: "anthropic/claude-sonnet-4.5",
+    },
+    lmstudio: {
+      enabled: false,
+      endpoint: "http://localhost:1234/v1",
+    },
+  },
+};
+
+// Migrate legacy settings to new format
+const migrateSettings = (settings: AppSettings): AppSettings => {
+  // If legacy claudeCliPath is set and providers doesn't exist or is from default
+  if (settings.claudeCliPath && (!settings.providers || !settings.defaultProvider)) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...settings,
+      defaultProvider: "claude-cli",
+      providers: {
+        ...DEFAULT_SETTINGS.providers,
+        claudeCli: {
+          ...DEFAULT_SETTINGS.providers.claudeCli,
+          executablePath: settings.claudeCliPath,
+        },
+      },
+      claudeCliPath: undefined,
+    };
+  }
+  // Ensure all required fields exist
+  return {
+    ...DEFAULT_SETTINGS,
+    ...settings,
+    providers: {
+      ...DEFAULT_SETTINGS.providers,
+      ...settings.providers,
+    },
+  };
 };
 
 const THEME_STORAGE_KEY = "opendesign-theme";
@@ -37,14 +86,14 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   loadSettings: async () => {
     set({ isLoading: true, error: null });
     try {
-      const settings = await api.getSettings();
+      const rawSettings = await api.getSettings();
       // Get theme from localStorage as fallback (for instant load support)
       const localTheme = localStorage.getItem(THEME_STORAGE_KEY) as Theme | null;
-      // Ensure theme has a default value for backward compatibility
+      // Migrate legacy settings and ensure all fields exist
+      const migratedSettings = migrateSettings(rawSettings);
       const settingsWithTheme = {
-        ...DEFAULT_SETTINGS,
-        ...settings,
-        theme: settings.theme || localTheme || DEFAULT_SETTINGS.theme,
+        ...migratedSettings,
+        theme: migratedSettings.theme || localTheme || DEFAULT_SETTINGS.theme,
       };
       applyThemeToDocument(settingsWithTheme.theme);
       set({ settings: settingsWithTheme, isLoading: false, isLoaded: true });
@@ -78,6 +127,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   testClaudePath: async (path) => {
     return api.testClaudeConnection(path);
+  },
+
+  testProvider: async (providerType: ModelProviderType) => {
+    return api.testProviderConnection(providerType);
   },
 
   applyTheme: (theme: Theme) => {

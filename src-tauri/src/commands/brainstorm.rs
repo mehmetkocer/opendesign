@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tauri::Emitter;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
-use super::settings::{get_base_dir, get_claude_cli_path};
+use super::settings::{get_base_dir, get_settings, create_provider};
+use crate::providers::{SessionContext, InvokeConfig};
 
 fn get_projects_base_dir() -> PathBuf {
     get_base_dir().join("projects")
@@ -418,6 +416,10 @@ pub async fn invoke_claude_brainstorm(
 ) -> Result<ClaudeResponse, String> {
     let project_dir = get_projects_base_dir().join(&project_slug);
 
+    // Get settings and create the appropriate provider
+    let settings = get_settings()?;
+    let provider = create_provider(&settings.default_provider, &settings.providers);
+
     // Read project info for context
     let project_json = fs::read_to_string(project_dir.join("project.json"))
         .map_err(|e| e.to_string())?;
@@ -451,52 +453,33 @@ pub async fn invoke_claude_brainstorm(
     };
 
     // Log for debugging
+    let provider_type = provider.provider_type();
     let _ = window.emit("claude-brainstorm-output", &format!("[Brainstorm] Type: {}", brainstorm_type));
-    let _ = window.emit("claude-brainstorm-output", "[Brainstorm] Starting Claude...");
+    let _ = window.emit("claude-brainstorm-output", &format!("[Brainstorm] Using provider: {}", provider_type));
 
-    // Spawn claude CLI process
-    let claude_path = get_claude_cli_path();
-    let mut cmd = Command::new(&claude_path);
-    cmd.arg("--print")
-        .arg("--output-format").arg("text")
-        .current_dir(&project_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    // Create a fresh session context for brainstorm (no session continuity needed)
+    let session_context = SessionContext {
+        session_id: Some(uuid::Uuid::new_v4().to_string()),
+        messages: Vec::new(),
+        is_initialized: false,
+    };
 
-    // Add the prompt
-    cmd.arg(&prompt);
+    // Build invoke config
+    let config = InvokeConfig {
+        prompt: prompt.clone(),
+        system_prompt: None, // Brainstorm prompts are self-contained
+        working_directory: project_dir.to_string_lossy().to_string(),
+        session_context,
+    };
 
-    let mut child = cmd.spawn()
-        .map_err(|e| format!("Failed to spawn claude: {}", e))?;
-
-    let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
-    let stderr = child.stderr.take();
-
-    let mut reader = BufReader::new(stdout).lines();
-    let mut output = String::new();
-
-    // Stream stdout
-    while let Some(line) = reader.next_line().await.map_err(|e| e.to_string())? {
-        output.push_str(&line);
-        output.push('\n');
-        let _ = window.emit("claude-brainstorm-output", &line);
-    }
-
-    // Also capture stderr for debugging
-    if let Some(stderr) = stderr {
-        let mut stderr_reader = BufReader::new(stderr).lines();
-        while let Some(line) = stderr_reader.next_line().await.map_err(|e| e.to_string())? {
-            let _ = window.emit("claude-brainstorm-output", &format!("[stderr] {}", line));
-        }
-    }
-
-    let status = child.wait().await.map_err(|e| e.to_string())?;
+    // Invoke the provider
+    let result = provider.invoke(config, &window, "claude-brainstorm-output").await?;
 
     // Try to extract JSON from the output
-    let json_output = extract_json_from_output(&output);
+    let json_output = extract_json_from_output(&result.output);
 
     Ok(ClaudeResponse {
-        success: status.success(),
+        success: result.success,
         output: json_output,
     })
 }

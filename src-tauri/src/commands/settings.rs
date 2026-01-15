@@ -4,16 +4,126 @@ use std::path::PathBuf;
 use std::sync::Once;
 use tokio::process::Command;
 
+use crate::providers::{
+    ClaudeCliProvider, GeminiCliProvider, LMStudioProvider, ModelProvider, OpenRouterProvider,
+};
+
 // Ensure migration runs only once per app session
 static MIGRATION_INIT: Once = Once::new();
+
+// ============================================================================
+// Model Provider Types
+// ============================================================================
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelProviderType {
+    #[default]
+    ClaudeCli,
+    GeminiCli,
+    Openrouter,
+    Lmstudio,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CliProviderConfig {
+    pub enabled: bool,
+    pub executable_path: String,
+}
+
+impl Default for CliProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable_path: "claude".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRouterConfig {
+    pub enabled: bool,
+    pub api_key: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_model: Option<String>,
+}
+
+impl Default for OpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key: String::new(),
+            model: "anthropic/claude-3.5-sonnet".to_string(),
+            custom_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LMStudioConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl Default for LMStudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://localhost:1234/v1".to_string(),
+            model: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSettings {
+    pub claude_cli: CliProviderConfig,
+    pub gemini_cli: CliProviderConfig,
+    pub openrouter: OpenRouterConfig,
+    pub lmstudio: LMStudioConfig,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            claude_cli: CliProviderConfig {
+                enabled: true,
+                executable_path: "claude".to_string(),
+            },
+            gemini_cli: CliProviderConfig {
+                enabled: false,
+                executable_path: "gemini".to_string(),
+            },
+            openrouter: OpenRouterConfig::default(),
+            lmstudio: LMStudioConfig::default(),
+        }
+    }
+}
+
+// ============================================================================
+// App Settings
+// ============================================================================
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub default_zoom: f64,
-    pub claude_cli_path: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default)]
+    pub default_provider: ModelProviderType,
+    #[serde(default)]
+    pub providers: ProviderSettings,
+    // Legacy field for backward compatibility (will be migrated)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_cli_path: Option<String>,
 }
 
 fn default_theme() -> String {
@@ -23,11 +133,22 @@ fn default_theme() -> String {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            default_zoom: 0.7, // 70% as specified
-            claude_cli_path: "claude".to_string(),
+            default_zoom: 0.7,
             theme: default_theme(),
+            default_provider: ModelProviderType::ClaudeCli,
+            providers: ProviderSettings::default(),
+            claude_cli_path: None,
         }
     }
+}
+
+/// Migrate legacy settings format to new format
+fn migrate_settings(mut settings: AppSettings) -> AppSettings {
+    // If legacy claude_cli_path is set, migrate it to the new structure
+    if let Some(legacy_path) = settings.claude_cli_path.take() {
+        settings.providers.claude_cli.executable_path = legacy_path;
+    }
+    settings
 }
 
 /// Get the legacy base directory (pre-migration location)
@@ -178,7 +299,9 @@ pub fn get_settings() -> Result<AppSettings, String> {
 
     let content = fs::read_to_string(&settings_path).map_err(|e| e.to_string())?;
     let settings: AppSettings = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-    Ok(settings)
+
+    // Apply migration for legacy settings
+    Ok(migrate_settings(settings))
 }
 
 #[tauri::command]
@@ -232,7 +355,7 @@ pub async fn test_claude_connection(claude_path: String) -> Result<String, Strin
 /// doesn't contain a path separator (indicating it's just the command name).
 pub fn get_claude_cli_path() -> String {
     let path = match get_settings() {
-        Ok(settings) => settings.claude_cli_path,
+        Ok(settings) => settings.providers.claude_cli.executable_path,
         Err(_) => "claude".to_string(),
     };
 
@@ -245,4 +368,61 @@ pub fn get_claude_cli_path() -> String {
     }
 
     path
+}
+
+// ============================================================================
+// Provider Factory and Test Commands
+// ============================================================================
+
+/// Create a provider instance based on the provider type and settings
+pub fn create_provider(
+    provider_type: &ModelProviderType,
+    settings: &ProviderSettings,
+) -> Box<dyn ModelProvider> {
+    match provider_type {
+        ModelProviderType::ClaudeCli => {
+            Box::new(ClaudeCliProvider::new(
+                settings.claude_cli.executable_path.clone(),
+            ))
+        }
+        ModelProviderType::GeminiCli => {
+            Box::new(GeminiCliProvider::new(
+                settings.gemini_cli.executable_path.clone(),
+            ))
+        }
+        ModelProviderType::Openrouter => {
+            let model = if settings.openrouter.model == "custom" {
+                settings
+                    .openrouter
+                    .custom_model
+                    .clone()
+                    .unwrap_or_else(|| settings.openrouter.model.clone())
+            } else {
+                settings.openrouter.model.clone()
+            };
+            Box::new(OpenRouterProvider::new(
+                settings.openrouter.api_key.clone(),
+                model,
+            ))
+        }
+        ModelProviderType::Lmstudio => {
+            Box::new(LMStudioProvider::new(
+                settings.lmstudio.endpoint.clone(),
+                settings.lmstudio.model.clone(),
+            ))
+        }
+    }
+}
+
+/// Get the current default provider instance
+pub fn get_default_provider() -> Result<Box<dyn ModelProvider>, String> {
+    let settings = get_settings()?;
+    Ok(create_provider(&settings.default_provider, &settings.providers))
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(provider_type: ModelProviderType) -> Result<String, String> {
+    let settings = get_settings()?;
+    let provider = create_provider(&provider_type, &settings.providers);
+    provider.test_connection().await
 }

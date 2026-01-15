@@ -12,9 +12,14 @@ import {
   Package,
   AlertTriangle,
   Lightbulb,
+  Activity,
+  Palette,
 } from "lucide-react";
 import { useProjectStore } from "../stores/projectStore";
 import { useCanvasStore } from "../stores/canvasStore";
+import { useGenerationStore } from "../stores/generationStore";
+import { useStyleControlStore } from "../stores/styleControlStore";
+import type { GenerationCompleteEvent } from "../types";
 import Canvas from "../components/Canvas";
 import Frame from "../components/Frame";
 import AddFrameModal from "../components/AddFrameModal";
@@ -23,6 +28,9 @@ import ProjectSettingsModal from "../components/ProjectSettingsModal";
 import NotificationToast from "../components/NotificationToast";
 import SaveComponentModal from "../components/SaveComponentModal";
 import CommonsModal from "../components/CommonsModal";
+import GenerationStatus from "../components/GenerationStatus";
+import StyleControlModal from "../components/StyleControlModal";
+import StyleSelectionOverlay from "../components/StyleSelectionOverlay";
 import type { Frame as FrameType, DeviceType, ViewMode, PromptHistoryEntry, PickedElement } from "../types";
 import { calculateRepositionedFrames } from "../lib/frameLayout";
 
@@ -93,9 +101,17 @@ export default function DesignPage() {
     deleteFrame,
     selectFrame,
   } = useProjectStore();
-  const { scale, zoomIn, zoomOut, resetZoom, setFrameGenerating, addNotification, viewMode, setViewMode, addFrameHistory } = useCanvasStore();
+  const { scale, zoomIn, zoomOut, resetZoom, setFrameGenerating, addNotification, viewMode, setViewMode } = useCanvasStore();
+
+  // Generation store for background task management
+  const {
+    queueGeneration,
+    getActiveTasks,
+    _startListening: startGenerationListening,
+  } = useGenerationStore();
 
   const [showAddFrameModal, setShowAddFrameModal] = useState(false);
+  const [showGenerationStatus, setShowGenerationStatus] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [promptFrame, setPromptFrame] = useState<FrameType | null>(null);
   const [isPrompting, setIsPrompting] = useState(false);
@@ -111,8 +127,29 @@ export default function DesignPage() {
   // Commons modal state
   const [showCommonsModal, setShowCommonsModal] = useState(false);
 
+  // Style Control state
+  const [showStyleControlModal, setShowStyleControlModal] = useState(false);
+  const {
+    isSelectionMode: isStyleSelectionMode,
+    selectedFrameIds: styleSelectedFrameIds,
+    enterSelectionMode: enterStyleSelectionMode,
+    toggleFrameSelection: toggleStyleFrameSelection,
+    exitSelectionMode: exitStyleSelectionMode,
+  } = useStyleControlStore();
+
   // Delete frame confirmation state
   const [frameToDelete, setFrameToDelete] = useState<FrameType | null>(null);
+
+  // Canvas context menu state
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    canvasX: number;
+    canvasY: number;
+  } | null>(null);
+
+  // Position for new frame from context menu
+  const [newFramePosition, setNewFramePosition] = useState<{ x: number; y: number } | null>(null);
 
   // Track previous view mode for intelligent repositioning
   const previousViewModeRef = useRef<ViewMode>(viewMode);
@@ -133,16 +170,67 @@ export default function DesignPage() {
     }
   }, [currentProject?.designPreferences?.defaultView, setViewMode]);
 
-  // Listen for Claude output events
+  // Start generation event listeners
   useEffect(() => {
-    const unlisten = listen<string>("claude-output", (event) => {
+    startGenerationListening();
+  }, [startGenerationListening]);
+
+  // Listen for Claude output events (legacy + generation-progress)
+  useEffect(() => {
+    const unlistenClaude = listen<string>("claude-output", (event) => {
       setClaudeOutput((prev) => [...prev, event.payload]);
+    });
+
+    const unlistenProgress = listen<string>("generation-progress", (event) => {
+      setClaudeOutput((prev) => [...prev, event.payload]);
+    });
+
+    return () => {
+      unlistenClaude.then((fn) => fn());
+      unlistenProgress.then((fn) => fn());
+    };
+  }, []);
+
+  // Listen for generation completion to refresh frames
+  useEffect(() => {
+    const unlisten = listen<GenerationCompleteEvent>("generation-complete", (event) => {
+      const { frameId, success, error } = event.payload;
+
+      // Find the frame name for the notification
+      const frame = frames.find((f) => f.id === frameId);
+      const frameName = frame?.name || "Frame";
+
+      // Refresh frame content
+      setFrameRefreshKey((prev) => prev + 1);
+
+      // Clear generating state
+      setFrameGenerating(frameId, false);
+
+      // Show notification
+      if (success) {
+        addNotification({
+          type: "success",
+          message: `Design generated for "${frameName}"`,
+          frameId,
+        });
+      } else {
+        addNotification({
+          type: "error",
+          message: error || `Failed to generate design for "${frameName}"`,
+          frameId,
+        });
+      }
+
+      // If this was the frame being prompted, clear the prompting state
+      if (promptFrame?.id === frameId) {
+        setIsPrompting(false);
+      }
     });
 
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [frames, promptFrame, setFrameGenerating, addNotification]);
 
   const handleAddFrame = async (
     name: string,
@@ -152,6 +240,7 @@ export default function DesignPage() {
   ) => {
     await createFrame(name, deviceType, x, y);
     setShowAddFrameModal(false);
+    setNewFramePosition(null);
   };
 
   const handleFrameMove = useCallback(
@@ -206,60 +295,26 @@ export default function DesignPage() {
       frameId: promptFrame.id,
     });
 
-    let success = false;
     try {
-      const response = await api.invokeClaude(currentProject.slug, promptFrame.id, prompt);
-      // Refresh frame content after Claude is done
-      setFrameRefreshKey((prev) => prev + 1);
-      success = response.success;
+      // Queue the generation task - it will run in the background
+      await queueGeneration(currentProject.slug, promptFrame.id, prompt);
 
-      if (response.success) {
-        addNotification({
-          type: "success",
-          message: `Design generated for "${promptFrame.name}"`,
-          frameId: promptFrame.id,
-        });
-      } else {
-        addNotification({
-          type: "error",
-          message: `Claude returned an error for "${promptFrame.name}"`,
-          frameId: promptFrame.id,
-        });
-      }
-    } catch (error) {
-      console.error("Claude error:", error);
-      addNotification({
-        type: "error",
-        message: `Failed to generate design: ${error instanceof Error ? error.message : "Unknown error"}`,
-        frameId: promptFrame.id,
-      });
-    } finally {
-      // Save prompt to persistent history
+      // Save prompt to persistent history immediately (before generation completes)
       try {
-        await api.addPromptHistory(currentProject.slug, promptFrame.id, prompt, success);
+        await api.addPromptHistory(currentProject.slug, promptFrame.id, prompt, true);
       } catch (error) {
         console.error("Failed to save prompt history:", error);
       }
 
-      // Save history entry with current frame content (in-memory for undo)
-      try {
-        const savedHtml = await api.getFrameHtml(currentProject.slug, promptFrame.id);
-        const savedCss = await api.getFrameCss(currentProject.slug, promptFrame.id);
-        addFrameHistory(promptFrame.id, {
-          prompt,
-          output: claudeOutput,
-          success,
-          savedHtml,
-          savedCss,
-        });
-      } catch {
-        // If we can't get the content, save without it
-        addFrameHistory(promptFrame.id, {
-          prompt,
-          output: claudeOutput,
-          success,
-        });
-      }
+      // Note: The isPrompting state will be cleared when we receive the generation-complete event
+      // This allows the user to navigate away while generation continues
+    } catch (error) {
+      console.error("Failed to queue generation:", error);
+      addNotification({
+        type: "error",
+        message: `Failed to start generation: ${error instanceof Error ? error.message : "Unknown error"}`,
+        frameId: promptFrame.id,
+      });
       setFrameGenerating(promptFrame.id, false);
       setIsPrompting(false);
     }
@@ -273,6 +328,36 @@ export default function DesignPage() {
   const handleContextMenu = (frame: FrameType) => {
     setPromptFrame(frame);
   };
+
+  const handleCanvasContextMenu = useCallback(
+    (canvasX: number, canvasY: number, e: React.MouseEvent) => {
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        canvasX,
+        canvasY,
+      });
+    },
+    []
+  );
+
+  const handleCreateFrameFromContextMenu = () => {
+    if (contextMenu) {
+      // Store the position and open the modal
+      setNewFramePosition({ x: contextMenu.canvasX, y: contextMenu.canvasY });
+      setShowAddFrameModal(true);
+    }
+    setContextMenu(null);
+  };
+
+  // Close context menu when clicking elsewhere
+  useEffect(() => {
+    const handleClick = () => setContextMenu(null);
+    if (contextMenu) {
+      document.addEventListener("click", handleClick);
+      return () => document.removeEventListener("click", handleClick);
+    }
+  }, [contextMenu]);
 
   const handlePickerToggle = (frameId: string) => {
     setPickerActiveFrameId((prev) => (prev === frameId ? null : frameId));
@@ -425,6 +510,15 @@ export default function DesignPage() {
             Commons
           </button>
 
+          {/* Style Control button */}
+          <button
+            onClick={() => setShowStyleControlModal(true)}
+            className="flex items-center gap-1 px-2 py-1 bg-canvas-bg hover:bg-surface-hover text-text-secondary hover:text-text-primary text-xs rounded transition-colors"
+          >
+            <Palette className="w-3.5 h-3.5" />
+            Style Control
+          </button>
+
           {/* Add frame button */}
           <button
             onClick={() => setShowAddFrameModal(true)}
@@ -433,6 +527,18 @@ export default function DesignPage() {
             <Plus className="w-3.5 h-3.5" />
             Add Frame
           </button>
+
+          {/* Active generations indicator */}
+          {getActiveTasks().length > 0 && (
+            <button
+              onClick={() => setShowGenerationStatus(!showGenerationStatus)}
+              className="flex items-center gap-1 px-2 py-1 bg-yellow-600/20 hover:bg-yellow-600/30 text-yellow-400 text-xs rounded transition-colors"
+              title="View active generations"
+            >
+              <Activity className="w-3.5 h-3.5 animate-pulse" />
+              {getActiveTasks().length} generating
+            </button>
+          )}
 
           {/* Settings */}
           <button
@@ -446,8 +552,8 @@ export default function DesignPage() {
       </div>
 
       {/* Canvas */}
-      <main className="flex-1 overflow-hidden">
-        <Canvas>
+      <main className="flex-1 overflow-hidden relative">
+        <Canvas onContextMenu={handleCanvasContextMenu}>
           {frames.map((frame) => (
             <Frame
               key={`${frame.id}-${frameRefreshKey}`}
@@ -455,6 +561,8 @@ export default function DesignPage() {
               projectSlug={currentProject.slug}
               isSelected={selectedFrameId === frame.id}
               isPickerActive={pickerActiveFrameId === frame.id}
+              isStyleSelectionMode={isStyleSelectionMode}
+              isSelectedForStyle={styleSelectedFrameIds.includes(frame.id)}
               onSelect={() => selectFrame(frame.id)}
               onMove={(x, y) => handleFrameMove(frame.id, x, y)}
               onDelete={() => setFrameToDelete(frame)}
@@ -462,17 +570,38 @@ export default function DesignPage() {
               onHistoryClick={(entry) => handleHistoryClick(frame, entry)}
               onPickerToggle={() => handlePickerToggle(frame.id)}
               onElementPicked={(element) => handleElementPicked(frame.id, element)}
+              onStyleSelect={() => toggleStyleFrameSelection(frame.id)}
             />
           ))}
         </Canvas>
+
+        {/* Canvas Context Menu */}
+        {contextMenu && (
+          <div
+            className="fixed bg-surface border border-theme-border rounded-lg shadow-xl py-1 z-50"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+          >
+            <button
+              onClick={handleCreateFrameFromContextMenu}
+              className="w-full px-4 py-2 text-left text-text-primary hover:bg-accent/20 flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Create new frame
+            </button>
+          </div>
+        )}
       </main>
 
       {/* Modals */}
       <AddFrameModal
         isOpen={showAddFrameModal}
-        onClose={() => setShowAddFrameModal(false)}
+        onClose={() => {
+          setShowAddFrameModal(false);
+          setNewFramePosition(null);
+        }}
         onCreate={handleAddFrame}
         existingFrames={frames}
+        initialPosition={newFramePosition ?? undefined}
       />
 
       <PromptDialog
@@ -502,6 +631,36 @@ export default function DesignPage() {
       <CommonsModal
         isOpen={showCommonsModal}
         onClose={() => setShowCommonsModal(false)}
+        projectSlug={currentProject.slug}
+      />
+
+      <StyleControlModal
+        isOpen={showStyleControlModal}
+        onClose={() => setShowStyleControlModal(false)}
+        projectSlug={currentProject.slug}
+        onStartSelection={() => {
+          enterStyleSelectionMode();
+        }}
+      />
+
+      {isStyleSelectionMode && (
+        <StyleSelectionOverlay
+          projectSlug={currentProject.slug}
+          onComplete={(styleName) => {
+            addNotification({
+              type: "success",
+              message: `Created style: ${styleName}`,
+            });
+          }}
+          onCancel={() => {
+            exitStyleSelectionMode();
+          }}
+        />
+      )}
+
+      <GenerationStatus
+        isOpen={showGenerationStatus}
+        onClose={() => setShowGenerationStatus(false)}
         projectSlug={currentProject.slug}
       />
 

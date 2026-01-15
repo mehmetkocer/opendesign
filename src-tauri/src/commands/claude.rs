@@ -2,17 +2,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Mutex;
 use tauri::Emitter;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
-use super::settings::{get_base_dir, get_claude_cli_path};
+use super::settings::{get_base_dir, get_settings, create_provider};
+use crate::providers::{SessionContext, InvokeConfig};
 
-// Store session state per frame (key: "project_slug:frame_id", value: (session_id, is_initialized))
+// Store session state per frame (key: "project_slug:frame_id", value: SessionContext)
 lazy_static::lazy_static! {
-    static ref FRAME_SESSIONS: Mutex<HashMap<String, (String, bool)>> = Mutex::new(HashMap::new());
+    static ref FRAME_SESSIONS: Mutex<HashMap<String, SessionContext>> = Mutex::new(HashMap::new());
 }
 
 /// Generate the session key for a specific frame
@@ -42,7 +40,7 @@ fn get_projects_base_dir() -> PathBuf {
 
 /// Normalize a path to use forward slashes for consistency in prompts.
 /// This ensures paths look the same across all platforms when displayed to Claude.
-fn normalize_path_for_prompt(path: &PathBuf) -> String {
+pub fn normalize_path_for_prompt(path: &PathBuf) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
@@ -349,7 +347,7 @@ pub struct ClaudeResponse {
 pub fn get_session_id(project_slug: String, frame_id: String) -> Option<String> {
     let sessions = FRAME_SESSIONS.lock().unwrap();
     let key = get_frame_session_key(&project_slug, &frame_id);
-    sessions.get(&key).map(|(id, _)| id.clone())
+    sessions.get(&key).and_then(|ctx| ctx.session_id.clone())
 }
 
 #[tauri::command]
@@ -434,7 +432,7 @@ pub fn reset_session(project_slug: String, frame_id: Option<String>) {
 pub fn is_session_initialized(project_slug: String, frame_id: String) -> bool {
     let sessions = FRAME_SESSIONS.lock().unwrap();
     let key = get_frame_session_key(&project_slug, &frame_id);
-    sessions.get(&key).map(|(_, init)| *init).unwrap_or(false)
+    sessions.get(&key).map(|ctx| ctx.is_initialized).unwrap_or(false)
 }
 
 #[tauri::command]
@@ -442,7 +440,7 @@ pub fn get_active_session_count(project_slug: String) -> usize {
     let sessions = FRAME_SESSIONS.lock().unwrap();
     let prefix = format!("{}:", project_slug);
     sessions.iter()
-        .filter(|(k, (_, init))| k.starts_with(&prefix) && *init)
+        .filter(|(k, ctx)| k.starts_with(&prefix) && ctx.is_initialized)
         .count()
 }
 
@@ -455,6 +453,10 @@ pub async fn invoke_claude(
 ) -> Result<ClaudeResponse, String> {
     let project_dir = get_projects_base_dir().join(&project_slug);
     let frame_dir = project_dir.join("frames").join(&frame_id);
+
+    // Get settings and create the appropriate provider
+    let settings = get_settings()?;
+    let provider = create_provider(&settings.default_provider, &settings.providers);
 
     // Read project info for context
     let project_json = fs::read_to_string(project_dir.join("project.json"))
@@ -476,24 +478,23 @@ pub async fn invoke_claude(
     let frame_width = frame["width"].as_u64().unwrap_or(800);
     let frame_height = frame["height"].as_u64().unwrap_or(600);
 
-    // Check if session is initialized and get/create session ID per frame
-    // Note: Claude CLI --resume requires a valid UUID
+    // Get or create session context for this frame
     let session_key = get_frame_session_key(&project_slug, &frame_id);
-    let (session_id, is_first_message) = {
+    let session_context = {
         let mut sessions = FRAME_SESSIONS.lock().unwrap();
-        let entry = sessions.entry(session_key.clone())
+        sessions.entry(session_key.clone())
             .or_insert_with(|| {
-                // Generate a proper UUID for the session
-                let uuid = uuid::Uuid::new_v4().to_string();
-                (uuid, false)
-            });
-
-        let is_first = !entry.1;
-        if is_first {
-            entry.1 = true; // Mark as initialized
-        }
-        (entry.0.clone(), is_first)
+                // Generate a proper UUID for the session (used by CLI providers)
+                SessionContext {
+                    session_id: Some(uuid::Uuid::new_v4().to_string()),
+                    messages: Vec::new(),
+                    is_initialized: false,
+                }
+            })
+            .clone()
     };
+
+    let is_first_message = !session_context.is_initialized;
 
     // Get toggle settings from designPreferences (default to true if not set)
     let include_general = project["designPreferences"]["includeGeneralPrompt"]
@@ -510,31 +511,26 @@ pub async fn invoke_claude(
     let normalized_project_dir = normalize_path_for_prompt(&project_dir);
     let normalized_frame_dir = normalize_path_for_prompt(&frame_dir);
 
-    // Build the prompt based on whether this is the first message
-    let full_prompt = if is_first_message {
-        // First message: include full system prompt using structured generator
-        let structured = generate_structured_prompt(
-            project["name"].as_str().unwrap_or("Untitled"),
-            project["description"].as_str().unwrap_or(""),
-            project["designPreferences"]["colorScheme"].as_str(),
-            project["designPreferences"]["primaryColor"].as_str(),
-            project["designPreferences"]["fontFamily"].as_str(),
-            project["designPreferences"]["notes"].as_str().unwrap_or(""),
-            &global_css,
-            &normalized_project_dir,
-            project["designPreferences"]["applicationType"].as_str().unwrap_or("web"),
-            include_general,
-            include_design,
-            include_css,
-        );
-        let system_prompt = structured.full_prompt;
+    // Generate system prompt
+    let structured = generate_structured_prompt(
+        project["name"].as_str().unwrap_or("Untitled"),
+        project["description"].as_str().unwrap_or(""),
+        project["designPreferences"]["colorScheme"].as_str(),
+        project["designPreferences"]["primaryColor"].as_str(),
+        project["designPreferences"]["fontFamily"].as_str(),
+        project["designPreferences"]["notes"].as_str().unwrap_or(""),
+        &global_css,
+        &normalized_project_dir,
+        project["designPreferences"]["applicationType"].as_str().unwrap_or("web"),
+        include_general,
+        include_design,
+        include_css,
+    );
+    let system_prompt = structured.full_prompt;
 
-        format!(
-            r#"{system_prompt}
-
----
-
-## Current Task
+    // Build the user prompt with frame context
+    let user_prompt = format!(
+        r#"## Current Task
 **Frame:** {frame_name}
 **Dimensions:** {frame_width}px × {frame_height}px
 **Frame Directory:** {frame_dir}
@@ -544,86 +540,60 @@ pub async fn invoke_claude(
 - `{frame_dir}/style.css`
 
 **User Request:** {prompt}"#,
-            system_prompt = system_prompt,
-            frame_name = frame_name,
-            frame_width = frame_width,
-            frame_height = frame_height,
-            frame_dir = normalized_frame_dir,
-            prompt = prompt,
-        )
-    } else {
-        // Subsequent messages: just include frame info and request
-        format!(
-            r#"## Design Task
-**Frame:** {frame_name}
-**Dimensions:** {frame_width}px × {frame_height}px
-**Frame Directory:** {frame_dir}
-
-**Files to edit:**
-- `{frame_dir}/index.html`
-- `{frame_dir}/style.css`
-
-**User Request:** {prompt}"#,
-            frame_name = frame_name,
-            frame_width = frame_width,
-            frame_height = frame_height,
-            frame_dir = normalized_frame_dir,
-            prompt = prompt,
-        )
-    };
+        frame_name = frame_name,
+        frame_width = frame_width,
+        frame_height = frame_height,
+        frame_dir = normalized_frame_dir,
+        prompt = prompt,
+    );
 
     // Log for debugging
-    let _ = window.emit("claude-output", &format!("[OpenDesign] Starting Claude session: {}", session_id));
+    let provider_type = provider.provider_type();
+    let _ = window.emit("claude-output", &format!("[OpenDesign] Using provider: {}", provider_type));
+    if let Some(ref sid) = session_context.session_id {
+        let _ = window.emit("claude-output", &format!("[OpenDesign] Session: {}", sid));
+    }
     let _ = window.emit("claude-output", &format!("[OpenDesign] Frame: {} ({}x{})", frame_name, frame_width, frame_height));
     if is_first_message {
         let _ = window.emit("claude-output", "[OpenDesign] First message - sending system prompt");
     }
     let _ = window.emit("claude-output", "---");
 
-    // Spawn claude CLI process using configured path
-    let claude_path = get_claude_cli_path();
-    let mut cmd = Command::new(&claude_path);
-    cmd.arg("--print")
-        .arg("--dangerously-skip-permissions") // Skip permission prompts for file edits
-        .arg("--session-id").arg(&session_id) // Use consistent session ID for this project
-        .current_dir(&frame_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    // Add the prompt
-    cmd.arg(&full_prompt);
-
-    let mut child = cmd.spawn()
-        .map_err(|e| format!("Failed to spawn claude: {}", e))?;
-
-    let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
-    let stderr = child.stderr.take();
-
-    let mut reader = BufReader::new(stdout).lines();
-    let mut output = String::new();
-
-    // Stream stdout to frontend
-    while let Some(line) = reader.next_line().await.map_err(|e| e.to_string())? {
-        output.push_str(&line);
-        output.push('\n');
-
-        // Emit progress event to frontend
-        let _ = window.emit("claude-output", &line);
-    }
-
-    // Also capture stderr for debugging
-    if let Some(stderr) = stderr {
-        let mut stderr_reader = BufReader::new(stderr).lines();
-        while let Some(line) = stderr_reader.next_line().await.map_err(|e| e.to_string())? {
-            let _ = window.emit("claude-output", &format!("[stderr] {}", line));
+    // Build invoke config
+    // For CLI providers, we embed system prompt in the first message
+    // For API providers, we pass it separately
+    let (final_prompt, final_system_prompt) = if provider.supports_native_sessions() {
+        // CLI providers: embed system prompt in first message
+        if is_first_message {
+            let combined = format!("{}\n\n---\n\n{}", system_prompt, user_prompt);
+            (combined, None)
+        } else {
+            (user_prompt, None)
         }
-    }
+    } else {
+        // API providers: always pass system prompt separately
+        (user_prompt, Some(system_prompt))
+    };
 
-    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let config = InvokeConfig {
+        prompt: final_prompt,
+        system_prompt: final_system_prompt,
+        working_directory: frame_dir.to_string_lossy().to_string(),
+        session_context,
+    };
+
+    // Invoke the provider
+    let result = provider.invoke(config, &window, "claude-output").await?;
+
+    // Update session context in storage
+    {
+        let mut sessions = FRAME_SESSIONS.lock().unwrap();
+        sessions.insert(session_key, result.session_context.clone());
+    }
 
     Ok(ClaudeResponse {
-        success: status.success(),
-        output,
-        session_id: Some(session_id),
+        success: result.success,
+        output: result.output,
+        session_id: result.session_context.session_id,
     })
 }
