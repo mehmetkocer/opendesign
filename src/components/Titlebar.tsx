@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, X, Maximize2 } from "lucide-react";
+import { isMacOS } from "../lib/tauri";
 
 interface TitlebarProps {
   title?: string;
@@ -13,8 +14,14 @@ export default function Titlebar({ title, children }: TitlebarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
   const appWindow = getCurrentWindow();
 
+  // On macOS, use native decorations - don't render custom titlebar
+  const isMac = isMacOS();
+
   useEffect(() => {
-    // Ensure decorations are disabled (fallback for Linux)
+    // On macOS, we use native decorations, so skip custom titlebar setup
+    if (isMac) return;
+
+    // Ensure decorations are disabled (for Linux/Windows)
     appWindow.setDecorations(false);
 
     // Check initial maximized state
@@ -28,27 +35,40 @@ export default function Titlebar({ title, children }: TitlebarProps) {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [isMac]);
+
+  // Don't render custom titlebar on macOS
+  if (isMac) {
+    return null;
+  }
 
   const handleMinimize = () => appWindow.minimize();
   const handleMaximize = () => appWindow.toggleMaximize();
   const handleClose = () => appWindow.close();
 
+  // Use programmatic dragging instead of data-tauri-drag-region for macOS compatibility
+  const handleDragStart = useCallback((e: React.MouseEvent) => {
+    // Only start drag if clicking directly on the drag area (not on children like buttons)
+    if (e.target === e.currentTarget) {
+      e.preventDefault();
+      appWindow.startDragging();
+    }
+  }, [appWindow]);
+
   return (
     <div className="flex items-center h-8 bg-surface select-none">
       {/* Draggable area with logo and title */}
       <div
-        data-tauri-drag-region
+        onMouseDown={handleDragStart}
         className="flex-1 flex items-center h-full px-3 gap-2"
       >
         <img
           src="/opendesign.png"
           alt="OpenDesign"
-          className="w-4 h-4"
-          data-tauri-drag-region
+          className="w-4 h-4 pointer-events-none"
         />
         <span
-          data-tauri-drag-region
+          onMouseDown={handleDragStart}
           className="text-xs text-text-muted font-medium"
         >
           {title || "OpenDesign"}
@@ -56,7 +76,7 @@ export default function Titlebar({ title, children }: TitlebarProps) {
 
         {/* Custom content (breadcrumbs, etc.) */}
         {children && (
-          <div className="flex items-center gap-2 ml-2" data-tauri-drag-region>
+          <div className="flex items-center gap-2 ml-2">
             {children}
           </div>
         )}

@@ -1,4 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
+
+// Platform detection - check if running on macOS
+export function isMacOS(): boolean {
+  // Check navigator.platform first (more reliable)
+  if (typeof navigator !== 'undefined') {
+    const platform = navigator.platform?.toLowerCase() || '';
+    if (platform.includes('mac')) return true;
+
+    // Fallback to userAgent for newer browsers
+    const userAgent = navigator.userAgent?.toLowerCase() || '';
+    if (userAgent.includes('macintosh') || userAgent.includes('mac os')) return true;
+  }
+  return false;
+}
+
 import type {
   Project,
   Frame,

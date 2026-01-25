@@ -5,6 +5,7 @@ pub mod providers;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use tauri::Manager;
 
 use commands::{brainstorm, claude, component, frame, generation, project, settings, style_control};
 use generation_manager::GenerationManager;
@@ -24,6 +25,18 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .manage(generation_manager)
+        .setup(|app| {
+            // On macOS, use overlay style - shows traffic lights with app's theme color behind
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::TitleBarStyle;
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_decorations(true);
+                    let _ = window.set_title_bar_style(TitleBarStyle::Overlay);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             // Project commands
             project::get_projects_dir,

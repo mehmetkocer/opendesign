@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use std::path::PathBuf;
 use std::process::Stdio;
 use tauri::{Emitter, Window};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -15,15 +16,68 @@ impl GeminiCliProvider {
         Self { executable_path }
     }
 
+    /// Resolve the executable path, checking common locations if just a command name
     fn get_path(&self) -> String {
         let path = self.executable_path.clone();
+
+        if path.contains('/') || path.contains('\\') {
+            #[cfg(target_os = "windows")]
+            {
+                if !path.ends_with(".exe") {
+                    return format!("{}.exe", path);
+                }
+            }
+            return path;
+        }
+
+        if let Some(resolved) = Self::find_executable(&path) {
+            return resolved;
+        }
+
         #[cfg(target_os = "windows")]
         {
-            if !path.contains('\\') && !path.contains('/') && !path.ends_with(".exe") {
+            if !path.ends_with(".exe") {
                 return format!("{}.exe", path);
             }
         }
         path
+    }
+
+    fn find_executable(name: &str) -> Option<String> {
+        let home = dirs::home_dir()?;
+        let search_paths: Vec<PathBuf> = vec![
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+            home.join("bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/bin"),
+        ];
+
+        for dir in search_paths {
+            let candidate = dir.join(name);
+            if candidate.exists() && candidate.is_file() {
+                return candidate.to_str().map(|s| s.to_string());
+            }
+        }
+        None
+    }
+
+    fn get_extended_path() -> String {
+        let mut paths: Vec<String> = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            paths.push(home.join(".local/bin").to_string_lossy().to_string());
+            paths.push(home.join(".cargo/bin").to_string_lossy().to_string());
+            paths.push(home.join("bin").to_string_lossy().to_string());
+        }
+        paths.push("/usr/local/bin".to_string());
+        paths.push("/opt/homebrew/bin".to_string());
+        paths.push("/usr/bin".to_string());
+        paths.push("/bin".to_string());
+        if let Ok(existing) = std::env::var("PATH") {
+            paths.push(existing);
+        }
+        paths.join(":")
     }
 }
 
@@ -43,6 +97,7 @@ impl ModelProvider for GeminiCliProvider {
     async fn test_connection(&self) -> Result<String, String> {
         let output = Command::new(self.get_path())
             .arg("--version")
+            .env("PATH", Self::get_extended_path())
             .output()
             .await
             .map_err(|e| format!("Failed to run gemini: {}", e))?;
@@ -94,6 +149,7 @@ impl ModelProvider for GeminiCliProvider {
         cmd.arg("-o").arg("text")           // Output format: text
             .arg("-s")                       // Sandbox mode
             .arg("--yolo")                   // Auto-approve all actions
+            .env("PATH", Self::get_extended_path())
             .current_dir(&config.working_directory)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
